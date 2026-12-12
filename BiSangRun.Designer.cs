@@ -110,7 +110,7 @@ partial class BiSangRun
     this.maximumNumericUpDown.Name = "maximumNumericUpDown";
     this.maximumNumericUpDown.Size = new Size(75, 23);
     this.maximumNumericUpDown.TabIndex = 7;
-    this.maximumNumericUpDown.Value = new decimal(new int[] { 30, 0, 0, 0 });
+    this.maximumNumericUpDown.Value = new decimal(new int[] { 300, 0, 0, 0 });
     this.maximumNumericUpDown.ValueChanged += this.maximumNumericUpDown_ValueChanged;
     // 
     // maximumLabel

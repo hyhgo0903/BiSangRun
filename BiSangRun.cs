@@ -27,6 +27,7 @@ public partial class BiSangRun : Form
   private decimal maxTrialCount;
   private IntPtr processWindow;
   private readonly IReadOnlyList<ImageGameData> imageGameDataList;
+  private readonly Image refreshPopupImage;
   private volatile bool initialize;
   private bool isRunning;
   private CancellationTokenSource? runCts;
@@ -39,6 +40,7 @@ public partial class BiSangRun : Form
     this.InitializeComponent();
     this.maxTrialCount = this.maximumNumericUpDown.Value;
     this.mainPictureBox.Image = Image.FromFile("Resources/대기화면.PNG");
+    this.refreshPopupImage = Image.FromFile("Resources/갱신확인팝업.PNG");
     this.FormClosing += this.BiSangRun_FormClosing;
     this.FormClosed += (_, _) => this.speechSynthesizer?.Dispose();
 
@@ -220,19 +222,23 @@ public partial class BiSangRun : Form
       ++this.trialCount;
 
       this.SetLabel2TextSafe(@"새로고침 중... 비밀상점 창 마우스조작하면 안 됨!");
-      // 새로고침 버튼 → 확인은 하나의 트랜잭션: 중간에 취소하면 확인 팝업이 열린 채 남으므로 끝까지 수행
-      await this.ClickAsync(Constants.RefreshXSize, Constants.RefreshYSize, CancellationToken.None);
-      await Task.Delay(Constants.RefreshPopupDelayMs, CancellationToken.None);
-      await this.ClickAsync(Constants.DetermineXSize, Constants.DetermineYSize, CancellationToken.None);
+      var refreshError = await this.RefreshShopAsync(ct);
+      if (refreshError is not null)
+      {
+        this.NotifyStop(refreshError, settings);
+        return;
+      }
 
-      await Task.Delay(Constants.ShopRefreshSettleDelayMs, ct);
       if (await this.ProcessVisibleItemsAsync(settings, ct))
       {
         return;
       }
 
-      PostMessage(this.processWindow, MouseOperations.Wheel, Constants.WParam, IntPtr.Zero);
-      await Task.Delay(Constants.ShopScrollSettleDelayMs, ct);
+      using (var beforeScroll = this.CaptureShopList())
+      {
+        PostMessage(this.processWindow, MouseOperations.Wheel, Constants.WParam, IntPtr.Zero);
+        await this.WaitForShopListSettledAsync(beforeScroll, Constants.ScrollSettleTimeoutMs, ct);
+      }
 
       if (await this.ProcessVisibleItemsAsync(settings, ct))
       {
@@ -241,6 +247,175 @@ public partial class BiSangRun : Form
     }
 
     this.SetLabel2TextSafe(@"탐색 완료.");
+  }
+
+  /// <summary>
+  /// 갱신 버튼 → 확인 팝업 확인 → 확인 클릭 → 팝업 닫힘 확인 → 목록 갱신·안정화 대기.
+  /// 팝업이 열린 채 남지 않도록 클릭 구간은 취소하지 않는다.
+  /// </summary>
+  /// <returns>실패 사유. 성공이면 null</returns>
+  private async Task<string?> RefreshShopAsync(CancellationToken ct)
+  {
+    if (this.IsWindowSizeValid() is false)
+    {
+      this.initialize = false;
+      return @"창 크기가 변경되었음. 중지합니다";
+    }
+
+    using var before = this.CaptureShopList();
+
+    var popupOpened = await this.ClickUntilAsync(
+      Constants.RefreshXSize,
+      Constants.RefreshYSize,
+      this.IsRefreshPopupVisible);
+    if (popupOpened is false)
+    {
+      return @"갱신 확인 팝업이 뜨지 않음. 하늘석 부족 등 화면 확인 필요";
+    }
+
+    var popupClosed = await this.ClickUntilAsync(
+      Constants.DetermineXSize,
+      Constants.DetermineYSize,
+      () => this.IsRefreshPopupVisible() is false);
+    if (popupClosed is false)
+    {
+      return @"갱신 확인 버튼이 눌리지 않음. 화면 확인 필요";
+    }
+
+    // 네트워크 지연으로 목록이 늦게 바뀌어도 새 목록이 그려진 뒤에 검색하도록 대기.
+    // 시간 안에 변화가 감지되지 않아도 검색은 진행 (같은 목록 재검색은 무해, 하늘석 부족 등은 다음 갱신에서 팝업 미표시로 걸러짐)
+    await Task.Delay(Constants.RefreshMinSettleMs, ct);
+    await this.WaitForShopListSettledAsync(before, Constants.RefreshSettleTimeoutMs, ct);
+    return null;
+  }
+
+  /// <summary>
+  /// 클릭 후 condition이 참이 될 때까지 기다리고, 시간 안에 안 되면 다시 클릭한다.
+  /// </summary>
+  private async Task<bool> ClickUntilAsync(int x, int y, Func<bool> condition)
+  {
+    for (var attempt = 0; attempt < Constants.ClickRetryCount; ++attempt)
+    {
+      // 렉으로 반응이 늦게 온 경우, 재클릭이 엉뚱한 곳(팝업 닫힌 뒤의 목록 등)에 떨어지지 않게 직전에 한 번 더 확인
+      if (attempt > 0 && condition())
+      {
+        return true;
+      }
+
+      await this.ClickAsync(x, y, CancellationToken.None);
+      if (await WaitUntilAsync(condition, Constants.UiResponseTimeoutMs, CancellationToken.None))
+      {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  private static async Task<bool> WaitUntilAsync(Func<bool> condition, int timeoutMs, CancellationToken ct)
+  {
+    var stopwatch = Stopwatch.StartNew();
+    while (true)
+    {
+      if (condition())
+      {
+        return true;
+      }
+
+      if (stopwatch.ElapsedMilliseconds >= timeoutMs)
+      {
+        return false;
+      }
+
+      await Task.Delay(Constants.ScreenPollIntervalMs, ct);
+    }
+  }
+
+  /// <summary>
+  /// 목록이 "before와 다르면서 더 이상 움직이지 않는" 상태가 연속으로 유지될 때까지 기다린다.
+  /// 팝업이 페이드아웃되며 예전 목록이 다시 드러나는 경우는 before와 같아지므로 안정 상태로 치지 않는다.
+  /// </summary>
+  /// <returns>새 목록으로 안정화되면 true, 시간 초과면 false</returns>
+  private async Task<bool> WaitForShopListSettledAsync(Bitmap before, int timeoutMs, CancellationToken ct)
+  {
+    var stopwatch = Stopwatch.StartNew();
+    var stableCount = 0;
+    Bitmap? previous = null;
+
+    try
+    {
+      while (stopwatch.ElapsedMilliseconds < timeoutMs)
+      {
+        await Task.Delay(Constants.ScreenPollIntervalMs, ct);
+        var current = this.CaptureShopList();
+        try
+        {
+          var isDifferentFromBefore =
+            ImageDiff.MeanAbsoluteDifference(before, current) >= Constants.ShopListChangedThreshold;
+          var isStable = previous is not null
+            && ImageDiff.MeanAbsoluteDifference(previous, current) <= Constants.ShopListStableThreshold;
+
+          stableCount = isDifferentFromBefore && isStable ? stableCount + 1 : 0;
+          if (stableCount >= Constants.ShopListStableCount)
+          {
+            return true;
+          }
+        }
+        finally
+        {
+          previous?.Dispose();
+          previous = current;
+        }
+      }
+    }
+    finally
+    {
+      previous?.Dispose();
+    }
+
+    return false;
+  }
+
+  private bool IsRefreshPopupVisible()
+  {
+    using var screenshot = ImageFinder.MakeScreenshot(this.ToScreenRectangle(Constants.RefreshPopupTextRegion));
+    ImageFinder.SetSource(screenshot);
+    return ImageFinder.Find(this.refreshPopupImage, Constants.RefreshPopupSimilarity).Count > 0;
+  }
+
+  private Bitmap CaptureShopList()
+  {
+    var region = Rectangle.FromLTRB(
+      Constants.ShopSearchLeft,
+      Constants.ShopSearchTop,
+      Constants.XWinSize,
+      Constants.YWinSize);
+    return ImageFinder.MakeScreenshot(this.ToScreenRectangle(region));
+  }
+
+  /// <summary>
+  /// GetWindowRect 기준 상대 영역을 화면 좌표로 변환
+  /// </summary>
+  private Rectangle ToScreenRectangle(Rectangle windowRelative)
+  {
+    if (GetWindowRect(this.processWindow, out var rect) is false)
+    {
+      // 게임이 종료된 경우: 엉뚱한 화면을 캡처하지 않도록 중지
+      this.initialize = false;
+      throw new InvalidOperationException("게임 창을 찾을 수 없음. 다시 초기화 필요");
+    }
+
+    return new Rectangle(
+      rect.Left + windowRelative.X,
+      rect.Top + windowRelative.Y,
+      windowRelative.Width,
+      windowRelative.Height);
+  }
+
+  private bool IsWindowSizeValid()
+  {
+    GetWindowRect(this.processWindow, out var rect);
+    return (rect.Right - rect.Left == Constants.XWinSize) && (rect.Bottom - rect.Top == Constants.YWinSize);
   }
 
   /// <returns>탐색을 끝내야 하면 true</returns>
@@ -366,13 +541,14 @@ public partial class BiSangRun : Form
 
   private SearchResult FindItems(SearchSettings settings, bool debug = false)
   {
-    GetWindowRect(this.processWindow, out var rect);
-    if ((rect.Right - rect.Left != Constants.XWinSize) || (rect.Bottom - rect.Top != Constants.YWinSize))
+    if (this.IsWindowSizeValid() is false)
     {
       this.SetLabel2TextSafe("창 크기가 변경되었음. 중지합니다", false);
       this.initialize = false;
       return SearchResult.Stopped;
     }
+
+    GetWindowRect(this.processWindow, out var rect);
 
     var rectangle = Rectangle.FromLTRB(
       rect.Left + Constants.ShopSearchLeft,
