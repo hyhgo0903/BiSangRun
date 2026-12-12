@@ -24,6 +24,12 @@ public class Constants
   public const int ShopScrollSettleDelayMs = 1000;
   public const int MatchDeduplicateYThreshold = 18;
   public const int MaxPurchaseScanCount = 10;
+  public const int MaxPurchaseFailCount = 2;
+
+  public const int RefreshPopupDelayMs = 400;
+  // 게임이 프레임 단위로 입력을 읽으므로 Down 상태를 몇 프레임 유지해야 클릭이 씹히지 않음
+  public const int ClickMoveDelayMs = 30;
+  public const int ClickHoldMs = 60;
 
   public const IntPtr WParam = (-400 & 0xFFFF) << 16;
 
@@ -40,4 +46,5 @@ public class MouseOperations
   public const int LeftDown = 0x0201;
   public const int LeftUp = 0x0202;
   public const int Wheel = 0x020A;
+  public const IntPtr MkLButton = 0x0001;
 }

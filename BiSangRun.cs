@@ -17,7 +17,9 @@ public partial class BiSangRun : Form
   private static extern bool GetWindowRect(IntPtr hWnd, out Rect lpRect);
 
   [DllImport("user32.dll")]
-  private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+  private static extern bool PostMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+  private const string PreferredVoiceName = "Microsoft Heami Desktop";
 
   private int trialCount;
   private int covenantPurchaseCount;
@@ -25,16 +27,20 @@ public partial class BiSangRun : Form
   private decimal maxTrialCount;
   private IntPtr processWindow;
   private readonly IReadOnlyList<ImageGameData> imageGameDataList;
-  private bool initialize;
+  private volatile bool initialize;
   private bool isRunning;
-  private CancellationTokenSource token = new();
-  private readonly SpeechSynthesizer speechSynthesizer;
+  private CancellationTokenSource? runCts;
+  private Task? runTask;
+  private bool isClosingAfterRun;
+  private readonly SpeechSynthesizer? speechSynthesizer;
 
   public BiSangRun()
   {
     this.InitializeComponent();
     this.maxTrialCount = this.maximumNumericUpDown.Value;
     this.mainPictureBox.Image = Image.FromFile("Resources/대기화면.PNG");
+    this.FormClosing += this.BiSangRun_FormClosing;
+    this.FormClosed += (_, _) => this.speechSynthesizer?.Dispose();
 
     this.imageGameDataList =
     [
@@ -44,26 +50,93 @@ public partial class BiSangRun : Form
       new ImageGameData("Resources/85제장비2.PNG", "85제장비", 0.94f, true, ShopItemType.Equipment85),
     ];
 
-    this.speechSynthesizer = new SpeechSynthesizer();
-    this.speechSynthesizer.SetOutputToDefaultAudioDevice();
-    this.speechSynthesizer.Volume = 100;
-    this.speechSynthesizer.SelectVoice("Microsoft Heami Desktop");
+    this.speechSynthesizer = CreateSpeechSynthesizer();
+    if (this.speechSynthesizer is null)
+    {
+      this.soundCheckBox.Checked = false;
+      this.soundCheckBox.Enabled = false;
+    }
+  }
+
+  private static SpeechSynthesizer? CreateSpeechSynthesizer()
+  {
+    SpeechSynthesizer synthesizer;
+    try
+    {
+      synthesizer = new SpeechSynthesizer();
+    }
+    catch (Exception)
+    {
+      // 음성 엔진을 쓸 수 없는 환경: 사운드 기능만 끄고 앱은 계속 동작
+      return null;
+    }
+
+    try
+    {
+      synthesizer.SetOutputToDefaultAudioDevice();
+      synthesizer.Volume = 100;
+    }
+    catch (Exception)
+    {
+      // 출력 장치 없음
+      synthesizer.Dispose();
+      return null;
+    }
+
+    try
+    {
+      synthesizer.SelectVoice(PreferredVoiceName);
+    }
+    catch (Exception)
+    {
+      // 한국어 음성이 설치되지 않은 PC: 기본 음성으로 대체
+    }
+
+    return synthesizer;
   }
 
   private void initializeButton_Click(object sender, EventArgs e)
   {
-    var processes = Process.GetProcessesByName("EpicSeven");
-    if (processes.Length != 1)
+    if (this.isRunning)
     {
-      this.label1.Text = @"프로세스 검색실패";
+      this.label1.Text = @"실행 중에는 초기화할 수 없음";
       return;
     }
 
-    var process = processes[0];
-    this.processWindow = process.MainWindowHandle;
+    // 재초기화가 실패하면 이전 성공 상태가 남지 않도록 먼저 해제
+    this.initialize = false;
+    this.processWindow = IntPtr.Zero;
+
+    var processes = Process.GetProcessesByName("EpicSeven");
+    IntPtr window;
+    try
+    {
+      if (processes.Length != 1)
+      {
+        this.label1.Text = processes.Length == 0
+          ? @"프로세스 검색실패"
+          : @"게임 프로세스가 여러 개 실행 중";
+        return;
+      }
+
+      window = processes[0].MainWindowHandle;
+    }
+    finally
+    {
+      foreach (var process in processes)
+      {
+        process.Dispose();
+      }
+    }
+
+    if (window == IntPtr.Zero)
+    {
+      this.label1.Text = @"게임 창을 찾을 수 없음 (최소화 상태인지 확인)";
+      return;
+    }
 
     SetWindowPos(
-      this.processWindow,
+      window,
       Constants.HWndTopmost,
       0,
       0,
@@ -71,23 +144,31 @@ public partial class BiSangRun : Form
       Constants.YWinSize,
       Constants.NoMove);
 
-    GetWindowRect(this.processWindow, out var rect);
+    GetWindowRect(window, out var rect);
     var processRect = Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom);
 
-    var checkImage = Image.FromFile("Resources/비상화면체크용.PNG");
-    ImageFinder.SetSource(ImageFinder.MakeScreenshot(processRect));
-    var finds = ImageFinder.Find(checkImage, 0.8f);
-    if (finds.Count < 1)
+    bool isShopScreen;
+    using (var checkImage = Image.FromFile("Resources/비상화면체크용.PNG"))
+    using (var screenshot = ImageFinder.MakeScreenshot(processRect))
     {
+      ImageFinder.SetSource(screenshot);
+      isShopScreen = ImageFinder.Find(checkImage, 0.8f).Count > 0;
+    }
+
+    if (isShopScreen is false)
+    {
+      // 실패 시 항상 위 상태를 남기지 않음
+      SetWindowPos(window, Constants.HWndNoTopmost, 0, 0, 0, 0, Constants.NoMove | Constants.NoSize);
       this.label1.Text = @"초기화 실패. 비밀상점 화면이 아님";
       return;
     }
 
+    this.processWindow = window;
     this.initialize = true;
     this.label1.Text = @"초기화 완료. 비밀상점 창 크기를 바꾸면 안 됨 (다시 초기화 필요)";
   }
 
-  private void startButton_Click(object sender, EventArgs e)
+  private async void startButton_Click(object sender, EventArgs e)
   {
     if (this.initialize is false)
     {
@@ -101,64 +182,76 @@ public partial class BiSangRun : Form
       return;
     }
 
-    var settings = this.CreateSearchSettings();
-    Task.Run(() => this.StartWhile(settings));
+    // 실행 상태와 토큰은 UI 스레드에서 즉시 확정해야 연타/즉시 중지에 안전함
+    using var cts = new CancellationTokenSource();
+    this.runCts = cts;
+
+    try
+    {
+      this.SetRunningState(true);
+      var settings = this.CreateSearchSettings();
+      this.runTask = Task.Run(() => this.RunAsync(settings, cts.Token));
+      await this.runTask;
+    }
+    catch (OperationCanceledException)
+    {
+      this.SetLabel2TextSafe(@"중지 됨.");
+    }
+    catch (Exception ex)
+    {
+      this.SetLabel2TextSafe($"오류로 중지: {ex.Message}", false);
+    }
+    finally
+    {
+      this.runCts = null;
+      this.SetRunningState(false);
+    }
   }
 
-  private void StartWhile(SearchSettings settings)
+  private async Task RunAsync(SearchSettings settings, CancellationToken ct)
   {
-    this.SetRunningStateSafe(true);
-    this.token = new CancellationTokenSource();
     this.trialCount = 0;
     this.covenantPurchaseCount = 0;
     this.mysticPurchaseCount = 0;
 
-    try
+    while (this.trialCount < settings.MaxTrialCount)
     {
-      while (this.trialCount < settings.MaxTrialCount)
+      ct.ThrowIfCancellationRequested();
+      ++this.trialCount;
+
+      this.SetLabel2TextSafe(@"새로고침 중... 비밀상점 창 마우스조작하면 안 됨!");
+      // 새로고침 버튼 → 확인은 하나의 트랜잭션: 중간에 취소하면 확인 팝업이 열린 채 남으므로 끝까지 수행
+      await this.ClickAsync(Constants.RefreshXSize, Constants.RefreshYSize, CancellationToken.None);
+      await Task.Delay(Constants.RefreshPopupDelayMs, CancellationToken.None);
+      await this.ClickAsync(Constants.DetermineXSize, Constants.DetermineYSize, CancellationToken.None);
+
+      await Task.Delay(Constants.ShopRefreshSettleDelayMs, ct);
+      if (await this.ProcessVisibleItemsAsync(settings, ct))
       {
-        ++this.trialCount;
-
-        if (this.token.IsCancellationRequested)
-        {
-          this.SetLabel2TextSafe(@"중지 됨.");
-          return;
-        }
-
-        this.SetLabel2TextSafe(@"새로고침 중... 비밀상점 창 마우스조작하면 안 됨!");
-        Thread.Sleep(10);
-        this.SendMouseClick(Constants.RefreshXSize, Constants.RefreshYSize, doubleClick: true);
-
-        Thread.Sleep(400);
-        this.SendMouseClick(Constants.DetermineXSize, Constants.DetermineYSize, doubleClick: true);
-
-        Thread.Sleep(Constants.ShopRefreshSettleDelayMs);
-        if (this.ProcessVisibleItems(settings))
-        {
-          return;
-        }
-
-        SendMessage(this.processWindow, MouseOperations.Wheel, Constants.WParam, IntPtr.Zero);
-        Thread.Sleep(Constants.ShopScrollSettleDelayMs);
-
-        if (this.ProcessVisibleItems(settings))
-        {
-          return;
-        }
+        return;
       }
 
-      this.SetLabel2TextSafe(@"탐색 완료.");
+      PostMessage(this.processWindow, MouseOperations.Wheel, Constants.WParam, IntPtr.Zero);
+      await Task.Delay(Constants.ShopScrollSettleDelayMs, ct);
+
+      if (await this.ProcessVisibleItemsAsync(settings, ct))
+      {
+        return;
+      }
     }
-    finally
-    {
-      this.SetRunningStateSafe(false);
-    }
+
+    this.SetLabel2TextSafe(@"탐색 완료.");
   }
 
-  private bool ProcessVisibleItems(SearchSettings settings)
+  /// <returns>탐색을 끝내야 하면 true</returns>
+  private async Task<bool> ProcessVisibleItemsAsync(SearchSettings settings, CancellationToken ct)
   {
+    var purchaseFailCount = 0;
+
     for (var scanCount = 0; scanCount < Constants.MaxPurchaseScanCount; ++scanCount)
     {
+      ct.ThrowIfCancellationRequested();
+
       var foundItems = this.FindItems(settings);
       if (foundItems.ScanStopped)
       {
@@ -183,52 +276,64 @@ public partial class BiSangRun : Form
         return true;
       }
 
-      var purchaseTargets = foundItems.Items
+      var target = foundItems.Items
         .Where(item => this.ShouldPurchase(item.GameData, settings))
         .OrderBy(item => item.BuyY)
-        .ToList();
+        .FirstOrDefault();
 
-      if (purchaseTargets.Count == 0)
+      if (target is null)
       {
         return false;
       }
 
-      var target = purchaseTargets[0];
-      if (this.token.IsCancellationRequested)
+      var result = await this.PurchaseAndVerifyAsync(target, settings, ct);
+      if (result == PurchaseResult.ScanStopped)
       {
         return true;
       }
 
-      this.PurchaseAndVerify(target, settings);
+      if (result == PurchaseResult.Failed)
+      {
+        ++purchaseFailCount;
+        if (purchaseFailCount >= Constants.MaxPurchaseFailCount)
+        {
+          // 골드 부족/팝업 잔류 등 예상 밖 상태에서 클릭이 쌓이지 않도록 즉시 중지
+          this.NotifyStop($"{target.GameData.Name} 구매 실패. 화면 확인 필요", settings);
+          return true;
+        }
+      }
     }
 
     this.SetLabel2TextSafe(@"구매 후 재탐색 제한 도달. 안전을 위해 중지", false);
     return true;
   }
 
-  private bool PurchaseAndVerify(FoundShopItem target, SearchSettings settings)
+  private async Task<PurchaseResult> PurchaseAndVerifyAsync(FoundShopItem target, SearchSettings settings, CancellationToken ct)
   {
+    ct.ThrowIfCancellationRequested();
     this.SetLabel2TextSafe($"{target.GameData.Name} 구매 시도");
-    this.SendMouseClick(target.BuyX, target.BuyY, doubleClick: true);
-    Thread.Sleep(Constants.PurchasePopupDelayMs);
-    this.SendMouseClick(Constants.PurchaseConfirmX, Constants.PurchaseConfirmY, doubleClick: true);
-    Thread.Sleep(Constants.PurchaseCompleteDelayMs);
+
+    // 구매 버튼 → 확인 → 완료 대기는 하나의 트랜잭션: 중간 취소 시 구매 팝업이 남거나 카운트가 누락되므로 끝까지 수행
+    await this.ClickAsync(target.BuyX, target.BuyY, CancellationToken.None);
+    await Task.Delay(Constants.PurchasePopupDelayMs, CancellationToken.None);
+    await this.ClickAsync(Constants.PurchaseConfirmX, Constants.PurchaseConfirmY, CancellationToken.None);
+    await Task.Delay(Constants.PurchaseCompleteDelayMs, CancellationToken.None);
 
     var verification = this.FindItems(settings);
     if (verification.ScanStopped)
     {
-      return false;
+      return PurchaseResult.ScanStopped;
     }
 
     var stillVisible = verification.Items.Any(item => this.IsSameVisibleTarget(item, target));
     if (stillVisible)
     {
       this.SetLabel2TextSafe($"{target.GameData.Name} 구매 재확인 필요");
-      return false;
+      return PurchaseResult.Failed;
     }
 
     this.AddPurchaseCount(target.GameData.ItemType);
-    return true;
+    return PurchaseResult.Purchased;
   }
 
   private bool IsSameVisibleTarget(FoundShopItem item, FoundShopItem target)
@@ -237,17 +342,25 @@ public partial class BiSangRun : Form
       && Math.Abs(item.BuyY - target.BuyY) <= Constants.MatchDeduplicateYThreshold;
   }
 
-  private void SendMouseClick(int x, int y, bool doubleClick = false)
+  /// <summary>
+  /// 게임은 프레임 단위로 입력을 읽기 때문에 Down/Up이 같은 프레임에 들어가면 클릭이 무시된다.
+  /// 비동기 PostMessage로 보내고 Down 상태를 몇 프레임 유지한다.
+  /// </summary>
+  private async Task ClickAsync(int x, int y, CancellationToken ct)
   {
-    IntPtr lParam = ((y << 16) | (x & 0xFFFF));
-    SendMessage(this.processWindow, MouseOperations.Move, IntPtr.Zero, lParam);
-    SendMessage(this.processWindow, MouseOperations.LeftDown, IntPtr.Zero, lParam);
-    SendMessage(this.processWindow, MouseOperations.LeftUp, IntPtr.Zero, lParam);
+    IntPtr lParam = (y << 16) | (x & 0xFFFF);
+    PostMessage(this.processWindow, MouseOperations.Move, IntPtr.Zero, lParam);
+    await Task.Delay(Constants.ClickMoveDelayMs, ct);
 
-    if (doubleClick)
+    PostMessage(this.processWindow, MouseOperations.LeftDown, MouseOperations.MkLButton, lParam);
+    try
     {
-      SendMessage(this.processWindow, MouseOperations.LeftDown, IntPtr.Zero, lParam);
-      SendMessage(this.processWindow, MouseOperations.LeftUp, IntPtr.Zero, lParam);
+      await Task.Delay(Constants.ClickHoldMs, ct);
+    }
+    finally
+    {
+      // 취소되더라도 버튼이 눌린 상태로 남지 않게 항상 Up을 보냄
+      PostMessage(this.processWindow, MouseOperations.LeftUp, IntPtr.Zero, lParam);
     }
   }
 
@@ -339,16 +452,64 @@ public partial class BiSangRun : Form
   {
     var text = @$"{item.GameData.Name} 발견!";
     this.SetLabel2TextSafe(text);
+    this.Speak(text, settings);
+  }
 
-    if (settings.Sound)
+  private void NotifyStop(string text, SearchSettings settings)
+  {
+    this.SetLabel2TextSafe(text);
+    this.Speak(text, settings);
+  }
+
+  private void Speak(string text, SearchSettings settings)
+  {
+    if (settings.Sound is false || this.speechSynthesizer is null)
+    {
+      return;
+    }
+
+    try
     {
       this.speechSynthesizer.Speak(text);
+    }
+    catch (Exception)
+    {
+      // 음성 출력 실패는 탐색/구매 흐름을 막지 않음
     }
   }
 
   private void stopButton_Click(object sender, EventArgs e)
   {
-    this.token.Cancel();
+    this.runCts?.Cancel();
+  }
+
+  private async void BiSangRun_FormClosing(object? sender, FormClosingEventArgs e)
+  {
+    if (this.runTask is null || this.runTask.IsCompleted)
+    {
+      return;
+    }
+
+    // 실행 중 종료: 작업을 먼저 끝낸 뒤 다시 닫는다 (해제된 컨트롤 접근 방지)
+    e.Cancel = true;
+    if (this.isClosingAfterRun)
+    {
+      return;
+    }
+
+    this.isClosingAfterRun = true;
+    this.SetLabel2TextSafe(@"진행 중인 동작을 마치고 종료합니다...", false);
+    this.runCts?.Cancel();
+    try
+    {
+      await this.runTask;
+    }
+    catch (Exception)
+    {
+      // 종료 중이므로 무시
+    }
+
+    this.Close();
   }
 
   private void AddPurchaseCount(ShopItemType itemType)
@@ -371,26 +532,40 @@ public partial class BiSangRun : Form
       ? $"{txt} {this.trialCount} / {this.maxTrialCount}{Environment.NewLine}{purchaseCountText}"
       : txt;
 
-    if (this.label2.InvokeRequired)
-    {
-      this.label2.Invoke(new Action(() => this.label2.Text = resultTxt));
-    }
-    else
-    {
-      this.label2.Text = resultTxt;
-    }
+    this.RunOnUiThread(() => this.label2.Text = resultTxt);
   }
 
-  private void SetRunningStateSafe(bool running)
+  /// <summary>
+  /// 백그라운드에서 호출돼도 블로킹하지 않도록 BeginInvoke 사용 (종료 시 교착 방지)
+  /// </summary>
+  private void RunOnUiThread(Action action)
   {
-    if (this.startButton.InvokeRequired)
+    if (this.IsDisposed || this.IsHandleCreated is false)
     {
-      this.startButton.Invoke(new Action(() => this.SetRunningStateSafe(running)));
       return;
     }
 
+    if (this.InvokeRequired is false)
+    {
+      action();
+      return;
+    }
+
+    try
+    {
+      this.BeginInvoke(action);
+    }
+    catch (InvalidOperationException)
+    {
+      // 폼 핸들이 막 파괴된 경우
+    }
+  }
+
+  private void SetRunningState(bool running)
+  {
     this.isRunning = running;
     this.startButton.Enabled = running is false;
+    this.initializeButton.Enabled = running is false;
   }
 
   private SearchSettings CreateSearchSettings()
@@ -431,6 +606,13 @@ public partial class BiSangRun : Form
       return;
     }
 
+    // ImageFinder는 정적 전역 상태라 실행 중 동시 검색하면 결과가 섞임
+    if (this.isRunning)
+    {
+      this.SetLabel2TextSafe(@"[Debug] 실행 중에는 사용할 수 없음", false);
+      return;
+    }
+
     var result = this.FindItems(this.CreateSearchSettings(), true);
     if (result.Items.Count == 0)
     {
@@ -441,6 +623,13 @@ public partial class BiSangRun : Form
     var text = string.Join(", ", result.Items.Select(item =>
       $"{item.GameData.Name}(Y:{item.BuyY}, {item.Similarity:0.00})"));
     this.SetLabel2TextSafe($"[Debug] {text}", false);
+  }
+
+  private enum PurchaseResult
+  {
+    Purchased,
+    Failed,
+    ScanStopped,
   }
 
   private sealed record SearchSettings(
