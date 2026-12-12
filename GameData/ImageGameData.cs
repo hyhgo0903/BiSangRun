@@ -1,3 +1,5 @@
+using BiSangRun.Utility;
+
 namespace BiSangRun.GameData;
 
 internal enum ShopItemType
@@ -7,9 +9,9 @@ internal enum ShopItemType
   Equipment85,
 }
 
-internal class ImageGameData(string path, string name, float similarity, ShopItemType itemType)
+internal class ImageGameData(string fileName, string name, float similarity, ShopItemType itemType)
 {
-  public Image Image { get; } = Image.FromFile(path);
+  public Image Image { get; } = AppResources.LoadImage(fileName);
   public string Name { get; } = name;
   public float Similarity { get; } = similarity;
   public ShopItemType ItemType { get; } = itemType;

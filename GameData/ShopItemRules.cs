@@ -50,8 +50,20 @@ internal static class ShopItemRules
   /// 현재 화면의 검색 결과로 다음 행동을 정한다.
   /// 자동구매가 꺼져 있으면 무엇이든 발견 즉시 알림, 켜져 있으면 85제는 알림·성약/신비는 위에서부터 구매.
   /// </summary>
-  public static ScanAction Decide(IReadOnlyList<FoundShopItem> items, SearchSettings settings)
+  /// <param name="purchasedTypes">
+  /// 이번 새로고침에서 이미 구매한 종류. 성약·신비는 새로고침마다 종류별로 최대 1개만 나오므로,
+  /// 산 뒤에 같은 종류가 또 보이면 구매 완료되어 흐려진 칸이 다시 매칭된 것이다. 구매 대상에서 뺀다.
+  /// </param>
+  public static ScanAction Decide(
+    IReadOnlyList<FoundShopItem> items,
+    SearchSettings settings,
+    IReadOnlySet<ShopItemType>? purchasedTypes = null)
   {
+    if (purchasedTypes is { Count: > 0 })
+    {
+      items = items.Where(item => purchasedTypes.Contains(item.ItemType) is false).ToList();
+    }
+
     if (items.Count == 0)
     {
       return ScanAction.Continue;

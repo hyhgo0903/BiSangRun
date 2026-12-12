@@ -1,5 +1,6 @@
 using BiSangRun.Automation;
 using BiSangRun.GameData;
+using BiSangRun.Utility;
 using System.Speech.Synthesis;
 
 namespace BiSangRun;
@@ -23,19 +24,19 @@ public partial class BiSangRun : Form, IShopReporter
   public BiSangRun()
   {
     this.InitializeComponent();
-    this.mainPictureBox.Image = Image.FromFile("Resources/대기화면.PNG");
-    this.shopScreenImage = Image.FromFile("Resources/비상화면체크용.PNG");
-    this.refreshPopupImage = Image.FromFile("Resources/갱신확인팝업.PNG");
-    this.purchasePopupImage = Image.FromFile("Resources/구매확인팝업.PNG");
+    this.mainPictureBox.Image = AppResources.LoadImage("대기화면.PNG");
+    this.shopScreenImage = AppResources.LoadImage("비상화면체크용.PNG");
+    this.refreshPopupImage = AppResources.LoadImage("갱신확인팝업.PNG");
+    this.purchasePopupImage = AppResources.LoadImage("구매확인팝업.PNG");
     this.FormClosing += this.BiSangRun_FormClosing;
     this.FormClosed += (_, _) => this.speechSynthesizer?.Dispose();
 
     this.catalog =
     [
-      new ImageGameData("Resources/성약.PNG", "성약", 0.8f, ShopItemType.CovenantBookmark),
-      new ImageGameData("Resources/신비.PNG", "신비", 0.8f, ShopItemType.MysticMedal),
-      new ImageGameData("Resources/85제장비.PNG", "85제장비", 0.94f, ShopItemType.Equipment85),
-      new ImageGameData("Resources/85제장비2.PNG", "85제장비", 0.94f, ShopItemType.Equipment85),
+      new ImageGameData("성약.PNG", "성약", 0.8f, ShopItemType.CovenantBookmark),
+      new ImageGameData("신비.PNG", "신비", 0.8f, ShopItemType.MysticMedal),
+      new ImageGameData("85제장비.PNG", "85제장비", 0.94f, ShopItemType.Equipment85),
+      new ImageGameData("85제장비2.PNG", "85제장비", 0.94f, ShopItemType.Equipment85),
     ];
 
     this.speechSynthesizer = CreateSpeechSynthesizer();
@@ -89,7 +90,7 @@ public partial class BiSangRun : Form, IShopReporter
   {
     if (this.isRunning)
     {
-      this.label1.Text = @"실행 중에는 초기화할 수 없음";
+      this.guideLabel.Text = @"실행 중에는 초기화할 수 없음";
       return;
     }
 
@@ -98,7 +99,7 @@ public partial class BiSangRun : Form, IShopReporter
     this.automation = null;
 
     var window = GameWindow.TryAttach(this.shopScreenImage, out var message);
-    this.label1.Text = message;
+    this.guideLabel.Text = message;
     if (window is null)
     {
       return;
@@ -246,7 +247,7 @@ public partial class BiSangRun : Form, IShopReporter
 
   private void SetStatusText(string text)
   {
-    this.RunOnUiThread(() => this.label2.Text = text);
+    this.RunOnUiThread(() => this.statusLabel.Text = text);
   }
 
   /// <summary>

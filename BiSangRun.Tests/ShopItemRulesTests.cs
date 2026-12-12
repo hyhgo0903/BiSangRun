@@ -78,6 +78,48 @@ public class ShopItemRulesTests
   }
 
   [Fact]
+  public void Decide_PurchasedType_IsNotBoughtAgainButOtherTypeIs()
+  {
+    // 성약을 산 뒤 성약이 또 보이면(스크롤로 위치가 바뀐 구매 완료 칸 포함) 다시 사지 않고, 신비는 산다
+    var purchased = new HashSet<ShopItemType> { ShopItemType.CovenantBookmark };
+
+    var action = ShopItemRules.Decide(
+      [Item(ShopItemType.CovenantBookmark, 90), Item(ShopItemType.MysticMedal, 400)],
+      AutoPurchase,
+      purchased);
+
+    Assert.Equal(ScanActionKind.Purchase, action.Kind);
+    Assert.Equal(ShopItemType.MysticMedal, action.Item!.ItemType);
+  }
+
+  [Fact]
+  public void Decide_OnlyPurchasedTypesLeft_Continues()
+  {
+    var purchased = new HashSet<ShopItemType> { ShopItemType.CovenantBookmark, ShopItemType.MysticMedal };
+
+    var action = ShopItemRules.Decide(
+      [Item(ShopItemType.CovenantBookmark, 90), Item(ShopItemType.MysticMedal, 300)],
+      AutoPurchase,
+      purchased);
+
+    Assert.Equal(ScanActionKind.Continue, action.Kind);
+  }
+
+  [Fact]
+  public void Decide_PurchasedTypes_DoNotHideEquipment85()
+  {
+    var purchased = new HashSet<ShopItemType> { ShopItemType.CovenantBookmark };
+
+    var action = ShopItemRules.Decide(
+      [Item(ShopItemType.CovenantBookmark, 90), Item(ShopItemType.Equipment85, 300)],
+      AutoPurchase,
+      purchased);
+
+    Assert.Equal(ScanActionKind.NotifyAndStop, action.Kind);
+    Assert.Equal(ShopItemType.Equipment85, action.Item!.ItemType);
+  }
+
+  [Fact]
   public void Decide_AutoPurchase_Equipment85TakesPriorityAndStops()
   {
     var action = ShopItemRules.Decide(

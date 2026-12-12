@@ -30,8 +30,8 @@ partial class BiSangRun
   {
     this.initializeButton = new Button();
     this.startButton = new Button();
-    this.label1 = new Label();
-    this.label2 = new Label();
+    this.guideLabel = new Label();
+    this.statusLabel = new Label();
     this.stopButton = new Button();
     this.releaseTopButton = new Button();
     this.maximumNumericUpDown = new NumericUpDown();
@@ -64,22 +64,22 @@ partial class BiSangRun
     this.startButton.UseVisualStyleBackColor = true;
     this.startButton.Click += this.startButton_Click;
     // 
-    // label1
+    // guideLabel
     // 
-    this.label1.AutoSize = true;
-    this.label1.Location = new Point(122, 38);
-    this.label1.Name = "label1";
-    this.label1.Size = new Size(163, 15);
-    this.label1.TabIndex = 3;
-    this.label1.Text = "비밀상점 화면에서 시작할 것";
+    this.guideLabel.AutoSize = true;
+    this.guideLabel.Location = new Point(122, 38);
+    this.guideLabel.Name = "guideLabel";
+    this.guideLabel.Size = new Size(163, 15);
+    this.guideLabel.TabIndex = 3;
+    this.guideLabel.Text = "비밀상점 화면에서 시작할 것";
     // 
-    // label2
+    // statusLabel
     // 
-    this.label2.AutoSize = true;
-    this.label2.Location = new Point(122, 97);
-    this.label2.Name = "label2";
-    this.label2.Size = new Size(0, 15);
-    this.label2.TabIndex = 4;
+    this.statusLabel.AutoSize = true;
+    this.statusLabel.Location = new Point(122, 97);
+    this.statusLabel.Name = "statusLabel";
+    this.statusLabel.Size = new Size(0, 15);
+    this.statusLabel.TabIndex = 4;
     // 
     // stopButton
     // 
@@ -177,8 +177,8 @@ partial class BiSangRun
     Controls.Add(this.maximumNumericUpDown);
     Controls.Add(this.releaseTopButton);
     Controls.Add(this.stopButton);
-    Controls.Add(this.label2);
-    Controls.Add(this.label1);
+    Controls.Add(this.statusLabel);
+    Controls.Add(this.guideLabel);
     Controls.Add(this.startButton);
     Controls.Add(this.initializeButton);
     Name = "BiSangRun";
@@ -192,8 +192,8 @@ partial class BiSangRun
   #endregion
   private Button initializeButton;
   private Button startButton;
-  private Label label1;
-  private Label label2;
+  private Label guideLabel;
+  private Label statusLabel;
   private Button stopButton;
   private Button releaseTopButton;
   private NumericUpDown maximumNumericUpDown;

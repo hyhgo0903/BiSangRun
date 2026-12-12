@@ -41,12 +41,14 @@ internal sealed class ShopAutomation(
   Image purchasePopupImage,
   IShopReporter reporter)
 {
-  private const string DebugScreenshotPath = "Resources/디버그용.BMP";
+  private const string DebugScreenshotFileName = "디버그용.BMP";
+  private const string StopScreenshotFileName = "마지막중지화면.PNG";
 
   private int trialCount;
   private decimal maxTrialCount;
   private int covenantPurchaseCount;
   private int mysticPurchaseCount;
+  private int consecutivePurchaseFailCount;
 
   private enum PurchaseResult
   {
@@ -74,6 +76,7 @@ internal sealed class ShopAutomation(
     this.maxTrialCount = settings.MaxTrialCount;
     this.covenantPurchaseCount = 0;
     this.mysticPurchaseCount = 0;
+    this.consecutivePurchaseFailCount = 0;
 
     try
     {
@@ -100,7 +103,14 @@ internal sealed class ShopAutomation(
     using var screenshot = window.Capture(Constants.ShopListRegion);
     if (saveDebugImage)
     {
-      screenshot.Save(DebugScreenshotPath, ImageFormat.Bmp);
+      try
+      {
+        screenshot.Save(AppResources.GetResourcePath(DebugScreenshotFileName), ImageFormat.Bmp);
+      }
+      catch (Exception)
+      {
+        // 저장 위치에 쓰기 권한이 없어도 디버그 검색 결과 표시는 계속
+      }
     }
 
     ImageFinder.SetSource(screenshot);
@@ -143,11 +153,15 @@ internal sealed class ShopAutomation(
       var refreshError = await this.RefreshShopAsync(ct);
       if (refreshError is not null)
       {
-        this.Announce(refreshError, settings);
+        this.StopWithAlert(refreshError, settings);
         return;
       }
 
-      if (await this.ProcessVisibleItemsAsync(settings, ct))
+      // 이번 새로고침에서 구매한 종류. 성약·신비는 새로고침마다 종류별로 최대 1개라
+      // 산 뒤 같은 종류가 보이면(스크롤 후 포함) 구매 완료 칸이므로 다시 누르지 않는다
+      var purchasedTypes = new HashSet<ShopItemType>();
+
+      if (await this.ProcessVisibleItemsAsync(settings, purchasedTypes, ct))
       {
         return;
       }
@@ -158,7 +172,7 @@ internal sealed class ShopAutomation(
         await this.WaitForShopListSettledAsync(beforeScroll, Constants.ScrollSettleTimeoutMs, ct);
       }
 
-      if (await this.ProcessVisibleItemsAsync(settings, ct))
+      if (await this.ProcessVisibleItemsAsync(settings, purchasedTypes, ct))
       {
         return;
       }
@@ -208,10 +222,11 @@ internal sealed class ShopAutomation(
   }
 
   /// <returns>탐색을 끝내야 하면 true</returns>
-  private async Task<bool> ProcessVisibleItemsAsync(SearchSettings settings, CancellationToken ct)
+  private async Task<bool> ProcessVisibleItemsAsync(
+    SearchSettings settings,
+    HashSet<ShopItemType> purchasedTypes,
+    CancellationToken ct)
   {
-    var purchaseFailCount = 0;
-
     for (var scanCount = 0; scanCount < Constants.MaxPurchaseScanCount; ++scanCount)
     {
       ct.ThrowIfCancellationRequested();
@@ -222,7 +237,7 @@ internal sealed class ShopAutomation(
         return true;
       }
 
-      var action = ShopItemRules.Decide(foundItems.Items, settings);
+      var action = ShopItemRules.Decide(foundItems.Items, settings, purchasedTypes);
       switch (action.Kind)
       {
         case ScanActionKind.Continue:
@@ -242,30 +257,36 @@ internal sealed class ShopAutomation(
 
       if (result == PurchaseResult.PopupNotOpened)
       {
-        // 재화 부족 등 다른 창이 떠 있을 수 있으므로 같은 자리를 더 누르지 않고 중지
-        this.Announce($"{target.Name} 구매 팝업이 뜨지 않음. 화면 확인 필요", settings);
+        // 아직 사지 않은 종류인데 팝업이 안 뜸: 재화 부족 등 다른 창일 수 있으므로 더 누르지 않고 중지
+        this.StopWithAlert($"{target.Name} 구매 팝업이 뜨지 않음. 화면 확인 필요", settings);
         return true;
       }
 
       if (result == PurchaseResult.PopupStuck)
       {
-        this.Announce(@"구매 확인 버튼이 눌리지 않음. 화면 확인 필요", settings);
+        this.StopWithAlert(@"구매 확인 버튼이 눌리지 않음. 화면 확인 필요", settings);
         return true;
       }
 
-      if (result == PurchaseResult.Failed)
+      // 구매 팝업까지 정상 처리된 종류는 이번 새로고침에서 다시 사지 않음
+      purchasedTypes.Add(target.ItemType);
+
+      if (result == PurchaseResult.Purchased)
       {
-        ++purchaseFailCount;
-        if (purchaseFailCount >= Constants.MaxPurchaseFailCount)
-        {
-          // 골드 부족/팝업 잔류 등 예상 밖 상태에서 클릭이 쌓이지 않도록 즉시 중지
-          this.Announce($"{target.Name} 구매 실패. 화면 확인 필요", settings);
-          return true;
-        }
+        this.consecutivePurchaseFailCount = 0;
+        continue;
+      }
+
+      // 실패한 종류는 다시 시도하지 않으므로, 골드 부족처럼 계속 실패하는 상황은 실행 전체에 걸친 연속 실패로 판단
+      ++this.consecutivePurchaseFailCount;
+      if (this.consecutivePurchaseFailCount >= Constants.MaxPurchaseFailCount)
+      {
+        this.StopWithAlert($"{target.Name} 구매 실패가 반복됨. 화면 확인 필요", settings);
+        return true;
       }
     }
 
-    this.Report(@"구매 후 재탐색 제한 도달. 안전을 위해 중지", false);
+    this.StopWithAlert(@"구매 후 재탐색 제한 도달. 안전을 위해 중지", settings);
     return true;
   }
 
@@ -322,7 +343,7 @@ internal sealed class ShopAutomation(
       }
     }
 
-    this.Report($"{target.Name} 구매 재확인 필요");
+    this.Report($"{target.Name} 구매 완료 확인 안 됨");
     return PurchaseResult.Failed;
   }
 
@@ -442,6 +463,24 @@ internal sealed class ShopAutomation(
         ++this.mysticPurchaseCount;
         break;
     }
+  }
+
+  /// <summary>
+  /// 예상 밖 상황으로 중지할 때: 원인 파악용으로 게임 화면을 저장하고 알린다.
+  /// </summary>
+  private void StopWithAlert(string text, SearchSettings settings)
+  {
+    try
+    {
+      using var screenshot = window.Capture(new Rectangle(0, 0, Constants.XWinSize, Constants.YWinSize));
+      screenshot.Save(AppResources.GetOutputPath(StopScreenshotFileName), ImageFormat.Png);
+    }
+    catch (Exception)
+    {
+      // 화면 저장 실패는 중지 처리를 막지 않음
+    }
+
+    this.Announce(text, settings);
   }
 
   private void Announce(string text, SearchSettings settings)
