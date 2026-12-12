@@ -42,7 +42,6 @@ internal sealed class ShopAutomation(
   IShopReporter reporter)
 {
   private const string DebugScreenshotFileName = "디버그용.BMP";
-  private const string StopScreenshotFileName = "마지막중지화면.PNG";
 
   private int trialCount;
   private decimal maxTrialCount;
@@ -153,7 +152,7 @@ internal sealed class ShopAutomation(
       var refreshError = await this.RefreshShopAsync(ct);
       if (refreshError is not null)
       {
-        this.StopWithAlert(refreshError, settings);
+        this.Announce(refreshError, settings);
         return;
       }
 
@@ -258,13 +257,13 @@ internal sealed class ShopAutomation(
       if (result == PurchaseResult.PopupNotOpened)
       {
         // 아직 사지 않은 종류인데 팝업이 안 뜸: 재화 부족 등 다른 창일 수 있으므로 더 누르지 않고 중지
-        this.StopWithAlert($"{target.Name} 구매 팝업이 뜨지 않음. 화면 확인 필요", settings);
+        this.Announce($"{target.Name} 구매 팝업이 뜨지 않음. 화면 확인 필요", settings);
         return true;
       }
 
       if (result == PurchaseResult.PopupStuck)
       {
-        this.StopWithAlert(@"구매 확인 버튼이 눌리지 않음. 화면 확인 필요", settings);
+        this.Announce(@"구매 확인 버튼이 눌리지 않음. 화면 확인 필요", settings);
         return true;
       }
 
@@ -281,12 +280,12 @@ internal sealed class ShopAutomation(
       ++this.consecutivePurchaseFailCount;
       if (this.consecutivePurchaseFailCount >= Constants.MaxPurchaseFailCount)
       {
-        this.StopWithAlert($"{target.Name} 구매 실패가 반복됨. 화면 확인 필요", settings);
+        this.Announce($"{target.Name} 구매 실패가 반복됨. 화면 확인 필요", settings);
         return true;
       }
     }
 
-    this.StopWithAlert(@"구매 후 재탐색 제한 도달. 안전을 위해 중지", settings);
+    this.Announce(@"구매 후 재탐색 제한 도달. 안전을 위해 중지", settings);
     return true;
   }
 
@@ -463,24 +462,6 @@ internal sealed class ShopAutomation(
         ++this.mysticPurchaseCount;
         break;
     }
-  }
-
-  /// <summary>
-  /// 예상 밖 상황으로 중지할 때: 원인 파악용으로 게임 화면을 저장하고 알린다.
-  /// </summary>
-  private void StopWithAlert(string text, SearchSettings settings)
-  {
-    try
-    {
-      using var screenshot = window.Capture(new Rectangle(0, 0, Constants.XWinSize, Constants.YWinSize));
-      screenshot.Save(AppResources.GetOutputPath(StopScreenshotFileName), ImageFormat.Png);
-    }
-    catch (Exception)
-    {
-      // 화면 저장 실패는 중지 처리를 막지 않음
-    }
-
-    this.Announce(text, settings);
   }
 
   private void Announce(string text, SearchSettings settings)
