@@ -11,6 +11,7 @@ public partial class BiSangRun : Form, IShopReporter
   private readonly IReadOnlyList<ImageGameData> catalog;
   private readonly Image shopScreenImage;
   private readonly Image refreshPopupImage;
+  private readonly Image purchasePopupImage;
   private readonly SpeechSynthesizer? speechSynthesizer;
   private GameWindow? gameWindow;
   private ShopAutomation? automation;
@@ -25,6 +26,7 @@ public partial class BiSangRun : Form, IShopReporter
     this.mainPictureBox.Image = Image.FromFile("Resources/대기화면.PNG");
     this.shopScreenImage = Image.FromFile("Resources/비상화면체크용.PNG");
     this.refreshPopupImage = Image.FromFile("Resources/갱신확인팝업.PNG");
+    this.purchasePopupImage = Image.FromFile("Resources/구매확인팝업.PNG");
     this.FormClosing += this.BiSangRun_FormClosing;
     this.FormClosed += (_, _) => this.speechSynthesizer?.Dispose();
 
@@ -103,7 +105,12 @@ public partial class BiSangRun : Form, IShopReporter
     }
 
     this.gameWindow = window;
-    this.automation = new ShopAutomation(window, this.catalog, this.refreshPopupImage, this);
+    this.automation = new ShopAutomation(
+      window,
+      this.catalog,
+      this.refreshPopupImage,
+      this.purchasePopupImage,
+      this);
   }
 
   private async void startButton_Click(object sender, EventArgs e)

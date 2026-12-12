@@ -41,6 +41,14 @@ public class ImageDiffTests
   }
 
   [Fact]
+  public void SameInstance_IsZero()
+  {
+    using var a = Solid(Color.Red);
+
+    Assert.Equal(0, ImageDiff.MeanAbsoluteDifference(a, a));
+  }
+
+  [Fact]
   public void DifferentSizes_AreMaximum()
   {
     using var a = Solid(Color.Black, 40, 30);

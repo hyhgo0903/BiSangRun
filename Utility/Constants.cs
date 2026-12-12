@@ -23,10 +23,21 @@ public static class Constants
   public const int ShopBuyButtonRightPadding = 94;
   public static int ShopBuyButtonCenterX => XWinSize - ShopBuyButtonRightPadding;
   public static readonly Rectangle ShopListRegion = Rectangle.FromLTRB(ShopSearchLeft, ShopSearchTop, XWinSize, YWinSize);
-  public const int PurchaseConfirmX = 645;
-  public const int PurchaseConfirmY = 422;
-  public const int PurchasePopupDelayMs = 800;
-  public const int PurchaseCompleteDelayMs = 3000;
+
+  // 검색 영역(GetWindowRect 기준) 세로 좌표를 클릭 좌표(클라이언트 기준)로 바꿀 때 빼는 값 (제목 표시줄 높이)
+  public const int WindowToClientOffsetY = 31;
+
+  // 구입 버튼 중앙은 아이템 아이콘 중앙보다 이만큼 아래에 있음
+  public const int ShopBuyButtonBelowIconY = 20;
+
+  // 구매 확인 팝업 문구("해당 상품을 구입하시겠습니까?")를 찾을 영역과 "구매" 버튼 중앙
+  public static readonly Rectangle PurchasePopupTextRegion = new(370, 180, 290, 75);
+  public const float PurchasePopupSimilarity = 0.85f;
+  public const int PurchaseConfirmX = 639;
+  public const int PurchaseConfirmY = 400;
+  public const int PurchaseSettleTimeoutMs = 3000;
+  public const int PurchaseVerifyCount = 2;
+  public const int PurchaseReverifyDelayMs = 1000;
   public const int MatchDeduplicateYThreshold = 18;
   public const int MaxPurchaseScanCount = 10;
   public const int MaxPurchaseFailCount = 2;

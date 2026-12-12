@@ -38,6 +38,7 @@ internal sealed class ShopAutomation(
   GameWindow window,
   IReadOnlyList<ImageGameData> catalog,
   Image refreshPopupImage,
+  Image purchasePopupImage,
   IShopReporter reporter)
 {
   private const string DebugScreenshotPath = "Resources/디버그용.BMP";
@@ -50,8 +51,18 @@ internal sealed class ShopAutomation(
   private enum PurchaseResult
   {
     Purchased,
+
+    /// <summary>구매되지 않음. 화면은 정상 상태라 재시도 가능</summary>
     Failed,
+
+    /// <summary>창 크기 변경 등으로 검색 불가</summary>
     ScanStopped,
+
+    /// <summary>구입 버튼을 눌러도 구매 팝업이 뜨지 않음. 다른 창이 떠 있을 수 있어 즉시 중지</summary>
+    PopupNotOpened,
+
+    /// <summary>구매 팝업이 닫히지 않음. 화면이 예상 밖 상태라 즉시 중지</summary>
+    PopupStuck,
   }
 
   /// <summary>
@@ -104,13 +115,15 @@ internal sealed class ShopAutomation(
 
       foreach (var find in ImageFinder.Find(gameData.Image, gameData.Similarity))
       {
-        var centerY = Constants.ShopSearchTop + find.Zone.Top + (find.Zone.Height / 2);
+        // 아이콘 중앙(창 기준) → 같은 줄 구입 버튼 중앙(클라이언트 기준)
+        var iconCenterY = Constants.ShopSearchTop + find.Zone.Top + (find.Zone.Height / 2);
+        var buyY = iconCenterY - Constants.WindowToClientOffsetY + Constants.ShopBuyButtonBelowIconY;
         var item = new FoundShopItem(
           gameData.ItemType,
           gameData.Name,
           find.Similarity,
           Constants.ShopBuyButtonCenterX,
-          centerY);
+          buyY);
 
         ShopItemRules.AddDeduplicated(items, item, Constants.MatchDeduplicateYThreshold);
       }
@@ -227,6 +240,19 @@ internal sealed class ShopAutomation(
         return true;
       }
 
+      if (result == PurchaseResult.PopupNotOpened)
+      {
+        // 재화 부족 등 다른 창이 떠 있을 수 있으므로 같은 자리를 더 누르지 않고 중지
+        this.Announce($"{target.Name} 구매 팝업이 뜨지 않음. 화면 확인 필요", settings);
+        return true;
+      }
+
+      if (result == PurchaseResult.PopupStuck)
+      {
+        this.Announce(@"구매 확인 버튼이 눌리지 않음. 화면 확인 필요", settings);
+        return true;
+      }
+
       if (result == PurchaseResult.Failed)
       {
         ++purchaseFailCount;
@@ -248,28 +274,56 @@ internal sealed class ShopAutomation(
     ct.ThrowIfCancellationRequested();
     this.Report($"{target.Name} 구매 시도");
 
-    // 구매 버튼 → 확인 → 완료 대기는 하나의 트랜잭션: 중간 취소 시 구매 팝업이 남거나 카운트가 누락되므로 끝까지 수행
-    await window.ClickAsync(target.BuyX, target.BuyY, CancellationToken.None);
-    await Task.Delay(Constants.PurchasePopupDelayMs, CancellationToken.None);
-    await window.ClickAsync(Constants.PurchaseConfirmX, Constants.PurchaseConfirmY, CancellationToken.None);
-    await Task.Delay(Constants.PurchaseCompleteDelayMs, CancellationToken.None);
+    // 구입 → 팝업 확인 → 구매 → 팝업 닫힘 → 목록 반영 대기는 하나의 트랜잭션:
+    // 중간 취소 시 구매 팝업이 남거나 카운트가 누락되므로 끝까지 수행
+    using var before = window.Capture(Constants.ShopListRegion);
 
-    var verification = this.FindItems(settings);
-    if (verification.ScanStopped)
+    var popupOpened = await this.ClickUntilAsync(
+      target.BuyX,
+      target.BuyY,
+      this.IsPurchasePopupVisible);
+    if (popupOpened is false)
     {
-      return PurchaseResult.ScanStopped;
+      return PurchaseResult.PopupNotOpened;
     }
 
-    var stillVisible = verification.Items.Any(item =>
-      ShopItemRules.IsSameSlot(item, target, Constants.MatchDeduplicateYThreshold));
-    if (stillVisible)
+    var popupClosed = await this.ClickUntilAsync(
+      Constants.PurchaseConfirmX,
+      Constants.PurchaseConfirmY,
+      () => this.IsPurchasePopupVisible() is false);
+    if (popupClosed is false)
     {
-      this.Report($"{target.Name} 구매 재확인 필요");
-      return PurchaseResult.Failed;
+      return PurchaseResult.PopupStuck;
     }
 
-    this.AddPurchaseCount(target.ItemType);
-    return PurchaseResult.Purchased;
+    // 구매 완료 표시가 목록에 반영될 때까지 대기 (감지 못 하면 시간 초과 후 검증으로 판단)
+    await this.WaitForShopListSettledAsync(before, Constants.PurchaseSettleTimeoutMs, CancellationToken.None);
+
+    // 구매 완료 표시가 늦게 뜨는 경우를 위해 한 번 더 확인한 뒤 실패로 판단 (성공한 구매가 실패로 집계되지 않게)
+    for (var check = 0; check < Constants.PurchaseVerifyCount; ++check)
+    {
+      if (check > 0)
+      {
+        await Task.Delay(Constants.PurchaseReverifyDelayMs, CancellationToken.None);
+      }
+
+      var verification = this.FindItems(settings);
+      if (verification.ScanStopped)
+      {
+        return PurchaseResult.ScanStopped;
+      }
+
+      var stillVisible = verification.Items.Any(item =>
+        ShopItemRules.IsSameSlot(item, target, Constants.MatchDeduplicateYThreshold));
+      if (stillVisible is false)
+      {
+        this.AddPurchaseCount(target.ItemType);
+        return PurchaseResult.Purchased;
+      }
+    }
+
+    this.Report($"{target.Name} 구매 재확인 필요");
+    return PurchaseResult.Failed;
   }
 
   /// <summary>
@@ -362,9 +416,19 @@ internal sealed class ShopAutomation(
 
   private bool IsRefreshPopupVisible()
   {
-    using var screenshot = window.Capture(Constants.RefreshPopupTextRegion);
+    return this.IsVisible(refreshPopupImage, Constants.RefreshPopupTextRegion, Constants.RefreshPopupSimilarity);
+  }
+
+  private bool IsPurchasePopupVisible()
+  {
+    return this.IsVisible(purchasePopupImage, Constants.PurchasePopupTextRegion, Constants.PurchasePopupSimilarity);
+  }
+
+  private bool IsVisible(Image template, Rectangle windowRelativeRegion, float similarity)
+  {
+    using var screenshot = window.Capture(windowRelativeRegion);
     ImageFinder.SetSource(screenshot);
-    return ImageFinder.Find(refreshPopupImage, Constants.RefreshPopupSimilarity).Count > 0;
+    return ImageFinder.Find(template, similarity).Count > 0;
   }
 
   private void AddPurchaseCount(ShopItemType itemType)
