@@ -7,11 +7,10 @@ internal enum ShopItemType
   Equipment85,
 }
 
-internal class ImageGameData(string path, string name, float similarity, bool canSkip, ShopItemType itemType)
+internal class ImageGameData(string path, string name, float similarity, ShopItemType itemType)
 {
   public Image Image { get; } = Image.FromFile(path);
   public string Name { get; } = name;
   public float Similarity { get; } = similarity;
-  public bool CanSkip { get; } = canSkip;
   public ShopItemType ItemType { get; } = itemType;
 }

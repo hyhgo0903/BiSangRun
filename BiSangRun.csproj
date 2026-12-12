@@ -15,6 +15,14 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- 테스트 프로젝트는 하위 폴더에 있으므로 앱 빌드에서 제외 -->
+    <Compile Remove="BiSangRun.Tests\**" />
+    <EmbeddedResource Remove="BiSangRun.Tests\**" />
+    <None Remove="BiSangRun.Tests\**" />
+    <InternalsVisibleTo Include="BiSangRun.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Compile Update="Properties\Resources.Designer.cs">
       <DesignTime>True</DesignTime>
       <AutoGen>True</AutoGen>

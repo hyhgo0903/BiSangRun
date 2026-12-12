@@ -1,6 +1,6 @@
 ﻿namespace BiSangRun.Utility;
 
-public class Constants
+public static class Constants
 {
   // 이 기준으로 좌표를 설정했음
   // 클릭 좌표(XSize/YSize, X/Y)는 클라이언트 영역 기준, 검색 영역(Region, ShopSearch*)은 GetWindowRect 기준
@@ -22,6 +22,7 @@ public class Constants
   public const int ShopSearchTop = 75;
   public const int ShopBuyButtonRightPadding = 94;
   public static int ShopBuyButtonCenterX => XWinSize - ShopBuyButtonRightPadding;
+  public static readonly Rectangle ShopListRegion = Rectangle.FromLTRB(ShopSearchLeft, ShopSearchTop, XWinSize, YWinSize);
   public const int PurchaseConfirmX = 645;
   public const int PurchaseConfirmY = 422;
   public const int PurchasePopupDelayMs = 800;
@@ -47,20 +48,6 @@ public class Constants
   public const int RefreshSettleTimeoutMs = 4000;
   public const int ScrollSettleTimeoutMs = 2000;
 
+  // 마우스 휠 아래로 (wParam 상위 16비트에 회전량)
   public const IntPtr WParam = (-400 & 0xFFFF) << 16;
-
-  // 항상 위로
-  public const IntPtr HWndTopmost = -1;
-  public const IntPtr HWndNoTopmost = -2;
-  public const uint NoSize = 0x0001;
-  public const uint NoMove = 0x0002;
-}
-
-public class MouseOperations
-{
-  public const int Move = 0x0200;
-  public const int LeftDown = 0x0201;
-  public const int LeftUp = 0x0202;
-  public const int Wheel = 0x020A;
-  public const IntPtr MkLButton = 0x0001;
 }

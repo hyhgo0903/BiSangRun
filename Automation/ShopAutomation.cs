@@ -1,0 +1,402 @@
+using BiSangRun.GameData;
+using BiSangRun.Utility;
+using ImageFinderNS;
+using System.Diagnostics;
+using System.Drawing.Imaging;
+
+namespace BiSangRun.Automation;
+
+/// <summary>
+/// 진행 상황. IncludeProgress면 화면에 시도 횟수와 구매 횟수를 함께 표시한다.
+/// </summary>
+internal sealed record ShopStatus(
+  string Message,
+  bool IncludeProgress,
+  int TrialCount,
+  decimal MaxTrialCount,
+  int MysticPurchaseCount,
+  int CovenantPurchaseCount);
+
+internal interface IShopReporter
+{
+  /// <summary>작업 스레드에서 호출된다. 블로킹하지 않아야 한다.</summary>
+  void Report(ShopStatus status);
+
+  /// <summary>작업 스레드에서 호출된다. 음성 출력 등 블로킹 가능.</summary>
+  void Announce(string text);
+}
+
+internal sealed record SearchResult(bool ScanStopped, IReadOnlyList<FoundShopItem> Items)
+{
+  public static SearchResult Stopped { get; } = new(true, []);
+}
+
+/// <summary>
+/// 비밀상점 새로고침 → 검색 → 구매 흐름. UI를 모르고 IShopReporter로만 상태를 알린다.
+/// </summary>
+internal sealed class ShopAutomation(
+  GameWindow window,
+  IReadOnlyList<ImageGameData> catalog,
+  Image refreshPopupImage,
+  IShopReporter reporter)
+{
+  private const string DebugScreenshotPath = "Resources/디버그용.BMP";
+
+  private int trialCount;
+  private decimal maxTrialCount;
+  private int covenantPurchaseCount;
+  private int mysticPurchaseCount;
+
+  private enum PurchaseResult
+  {
+    Purchased,
+    Failed,
+    ScanStopped,
+  }
+
+  /// <summary>
+  /// 중지 요청 시 "중지 됨."을 알리고 정상 종료한다. 그 외 예외는 호출자에게 전달된다.
+  /// </summary>
+  public async Task RunAsync(SearchSettings settings, CancellationToken ct)
+  {
+    this.trialCount = 0;
+    this.maxTrialCount = settings.MaxTrialCount;
+    this.covenantPurchaseCount = 0;
+    this.mysticPurchaseCount = 0;
+
+    try
+    {
+      await this.RunLoopAsync(settings, ct);
+    }
+    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+    {
+      this.Report(@"중지 됨.");
+    }
+  }
+
+  /// <summary>
+  /// 현재 상점 목록에서 아이템을 찾는다. 창 크기가 바뀌었으면 Stopped.
+  /// </summary>
+  public SearchResult FindItems(SearchSettings settings, bool saveDebugImage = false)
+  {
+    if (window.IsSizeValid() is false)
+    {
+      this.Report("창 크기가 변경되었음. 중지합니다", false);
+      window.Invalidate();
+      return SearchResult.Stopped;
+    }
+
+    using var screenshot = window.Capture(Constants.ShopListRegion);
+    if (saveDebugImage)
+    {
+      screenshot.Save(DebugScreenshotPath, ImageFormat.Bmp);
+    }
+
+    ImageFinder.SetSource(screenshot);
+    var items = new List<FoundShopItem>();
+
+    foreach (var gameData in catalog)
+    {
+      if (ShopItemRules.ShouldSearch(gameData.ItemType, settings) is false)
+      {
+        continue;
+      }
+
+      foreach (var find in ImageFinder.Find(gameData.Image, gameData.Similarity))
+      {
+        var centerY = Constants.ShopSearchTop + find.Zone.Top + (find.Zone.Height / 2);
+        var item = new FoundShopItem(
+          gameData.ItemType,
+          gameData.Name,
+          find.Similarity,
+          Constants.ShopBuyButtonCenterX,
+          centerY);
+
+        ShopItemRules.AddDeduplicated(items, item, Constants.MatchDeduplicateYThreshold);
+      }
+    }
+
+    return new SearchResult(false, items.OrderBy(item => item.BuyY).ToList());
+  }
+
+  private async Task RunLoopAsync(SearchSettings settings, CancellationToken ct)
+  {
+    while (this.trialCount < settings.MaxTrialCount)
+    {
+      ct.ThrowIfCancellationRequested();
+      ++this.trialCount;
+
+      this.Report(@"새로고침 중... 비밀상점 창 마우스조작하면 안 됨!");
+      var refreshError = await this.RefreshShopAsync(ct);
+      if (refreshError is not null)
+      {
+        this.Announce(refreshError, settings);
+        return;
+      }
+
+      if (await this.ProcessVisibleItemsAsync(settings, ct))
+      {
+        return;
+      }
+
+      using (var beforeScroll = window.Capture(Constants.ShopListRegion))
+      {
+        window.ScrollDown();
+        await this.WaitForShopListSettledAsync(beforeScroll, Constants.ScrollSettleTimeoutMs, ct);
+      }
+
+      if (await this.ProcessVisibleItemsAsync(settings, ct))
+      {
+        return;
+      }
+    }
+
+    this.Report(@"탐색 완료.");
+  }
+
+  /// <summary>
+  /// 갱신 버튼 → 확인 팝업 확인 → 확인 클릭 → 팝업 닫힘 확인 → 목록 갱신·안정화 대기.
+  /// 팝업이 열린 채 남지 않도록 클릭 구간은 취소하지 않는다.
+  /// </summary>
+  /// <returns>실패 사유. 성공이면 null</returns>
+  private async Task<string?> RefreshShopAsync(CancellationToken ct)
+  {
+    if (window.IsSizeValid() is false)
+    {
+      window.Invalidate();
+      return @"창 크기가 변경되었음. 중지합니다";
+    }
+
+    using var before = window.Capture(Constants.ShopListRegion);
+
+    var popupOpened = await this.ClickUntilAsync(
+      Constants.RefreshXSize,
+      Constants.RefreshYSize,
+      this.IsRefreshPopupVisible);
+    if (popupOpened is false)
+    {
+      return @"갱신 확인 팝업이 뜨지 않음. 하늘석 부족 등 화면 확인 필요";
+    }
+
+    var popupClosed = await this.ClickUntilAsync(
+      Constants.DetermineXSize,
+      Constants.DetermineYSize,
+      () => this.IsRefreshPopupVisible() is false);
+    if (popupClosed is false)
+    {
+      return @"갱신 확인 버튼이 눌리지 않음. 화면 확인 필요";
+    }
+
+    // 네트워크 지연으로 목록이 늦게 바뀌어도 새 목록이 그려진 뒤에 검색하도록 대기.
+    // 시간 안에 변화가 감지되지 않아도 검색은 진행 (같은 목록 재검색은 무해, 하늘석 부족 등은 다음 갱신에서 팝업 미표시로 걸러짐)
+    await Task.Delay(Constants.RefreshMinSettleMs, ct);
+    await this.WaitForShopListSettledAsync(before, Constants.RefreshSettleTimeoutMs, ct);
+    return null;
+  }
+
+  /// <returns>탐색을 끝내야 하면 true</returns>
+  private async Task<bool> ProcessVisibleItemsAsync(SearchSettings settings, CancellationToken ct)
+  {
+    var purchaseFailCount = 0;
+
+    for (var scanCount = 0; scanCount < Constants.MaxPurchaseScanCount; ++scanCount)
+    {
+      ct.ThrowIfCancellationRequested();
+
+      var foundItems = this.FindItems(settings);
+      if (foundItems.ScanStopped)
+      {
+        return true;
+      }
+
+      var action = ShopItemRules.Decide(foundItems.Items, settings);
+      switch (action.Kind)
+      {
+        case ScanActionKind.Continue:
+          return false;
+
+        case ScanActionKind.NotifyAndStop:
+          this.Announce($"{action.Item!.Name} 발견!", settings);
+          return true;
+      }
+
+      var target = action.Item!;
+      var result = await this.PurchaseAndVerifyAsync(target, settings, ct);
+      if (result == PurchaseResult.ScanStopped)
+      {
+        return true;
+      }
+
+      if (result == PurchaseResult.Failed)
+      {
+        ++purchaseFailCount;
+        if (purchaseFailCount >= Constants.MaxPurchaseFailCount)
+        {
+          // 골드 부족/팝업 잔류 등 예상 밖 상태에서 클릭이 쌓이지 않도록 즉시 중지
+          this.Announce($"{target.Name} 구매 실패. 화면 확인 필요", settings);
+          return true;
+        }
+      }
+    }
+
+    this.Report(@"구매 후 재탐색 제한 도달. 안전을 위해 중지", false);
+    return true;
+  }
+
+  private async Task<PurchaseResult> PurchaseAndVerifyAsync(FoundShopItem target, SearchSettings settings, CancellationToken ct)
+  {
+    ct.ThrowIfCancellationRequested();
+    this.Report($"{target.Name} 구매 시도");
+
+    // 구매 버튼 → 확인 → 완료 대기는 하나의 트랜잭션: 중간 취소 시 구매 팝업이 남거나 카운트가 누락되므로 끝까지 수행
+    await window.ClickAsync(target.BuyX, target.BuyY, CancellationToken.None);
+    await Task.Delay(Constants.PurchasePopupDelayMs, CancellationToken.None);
+    await window.ClickAsync(Constants.PurchaseConfirmX, Constants.PurchaseConfirmY, CancellationToken.None);
+    await Task.Delay(Constants.PurchaseCompleteDelayMs, CancellationToken.None);
+
+    var verification = this.FindItems(settings);
+    if (verification.ScanStopped)
+    {
+      return PurchaseResult.ScanStopped;
+    }
+
+    var stillVisible = verification.Items.Any(item =>
+      ShopItemRules.IsSameSlot(item, target, Constants.MatchDeduplicateYThreshold));
+    if (stillVisible)
+    {
+      this.Report($"{target.Name} 구매 재확인 필요");
+      return PurchaseResult.Failed;
+    }
+
+    this.AddPurchaseCount(target.ItemType);
+    return PurchaseResult.Purchased;
+  }
+
+  /// <summary>
+  /// 클릭 후 condition이 참이 될 때까지 기다리고, 시간 안에 안 되면 다시 클릭한다.
+  /// </summary>
+  private async Task<bool> ClickUntilAsync(int x, int y, Func<bool> condition)
+  {
+    for (var attempt = 0; attempt < Constants.ClickRetryCount; ++attempt)
+    {
+      // 렉으로 반응이 늦게 온 경우, 재클릭이 엉뚱한 곳(팝업 닫힌 뒤의 목록 등)에 떨어지지 않게 직전에 한 번 더 확인
+      if (attempt > 0 && condition())
+      {
+        return true;
+      }
+
+      await window.ClickAsync(x, y, CancellationToken.None);
+      if (await WaitUntilAsync(condition, Constants.UiResponseTimeoutMs, CancellationToken.None))
+      {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  private static async Task<bool> WaitUntilAsync(Func<bool> condition, int timeoutMs, CancellationToken ct)
+  {
+    var stopwatch = Stopwatch.StartNew();
+    while (true)
+    {
+      if (condition())
+      {
+        return true;
+      }
+
+      if (stopwatch.ElapsedMilliseconds >= timeoutMs)
+      {
+        return false;
+      }
+
+      await Task.Delay(Constants.ScreenPollIntervalMs, ct);
+    }
+  }
+
+  /// <summary>
+  /// 목록이 before와 다르면서 더 이상 움직이지 않을 때까지 기다린다.
+  /// </summary>
+  /// <returns>새 목록으로 안정화되면 true, 시간 초과면 false</returns>
+  private async Task<bool> WaitForShopListSettledAsync(Bitmap before, int timeoutMs, CancellationToken ct)
+  {
+    var detector = new ScreenSettleDetector(
+      Constants.ShopListChangedThreshold,
+      Constants.ShopListStableThreshold,
+      Constants.ShopListStableCount);
+    var stopwatch = Stopwatch.StartNew();
+    Bitmap? previous = null;
+
+    try
+    {
+      while (stopwatch.ElapsedMilliseconds < timeoutMs)
+      {
+        await Task.Delay(Constants.ScreenPollIntervalMs, ct);
+        var current = window.Capture(Constants.ShopListRegion);
+        try
+        {
+          var diffFromBefore = ImageDiff.MeanAbsoluteDifference(before, current);
+          double? diffFromPrevious = previous is null
+            ? null
+            : ImageDiff.MeanAbsoluteDifference(previous, current);
+
+          if (detector.Observe(diffFromBefore, diffFromPrevious))
+          {
+            return true;
+          }
+        }
+        finally
+        {
+          previous?.Dispose();
+          previous = current;
+        }
+      }
+    }
+    finally
+    {
+      previous?.Dispose();
+    }
+
+    return false;
+  }
+
+  private bool IsRefreshPopupVisible()
+  {
+    using var screenshot = window.Capture(Constants.RefreshPopupTextRegion);
+    ImageFinder.SetSource(screenshot);
+    return ImageFinder.Find(refreshPopupImage, Constants.RefreshPopupSimilarity).Count > 0;
+  }
+
+  private void AddPurchaseCount(ShopItemType itemType)
+  {
+    switch (itemType)
+    {
+      case ShopItemType.CovenantBookmark:
+        ++this.covenantPurchaseCount;
+        break;
+      case ShopItemType.MysticMedal:
+        ++this.mysticPurchaseCount;
+        break;
+    }
+  }
+
+  private void Announce(string text, SearchSettings settings)
+  {
+    this.Report(text);
+    if (settings.Sound)
+    {
+      reporter.Announce(text);
+    }
+  }
+
+  private void Report(string message, bool includeProgress = true)
+  {
+    reporter.Report(new ShopStatus(
+      message,
+      includeProgress,
+      this.trialCount,
+      this.maxTrialCount,
+      this.mysticPurchaseCount,
+      this.covenantPurchaseCount));
+  }
+}

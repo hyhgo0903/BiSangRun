@@ -20,13 +20,16 @@ jobs:
           dotnet-version: '8.0.x'
 
       - name: Restore dependencies
-        run: dotnet restore
+        run: dotnet restore BiSangRun.sln
 
       - name: Build
-        run: dotnet build -c Release --no-restore
+        run: dotnet build BiSangRun.sln -c Release --no-restore
+
+      - name: Test
+        run: dotnet test BiSangRun.sln -c Release --no-build
 
       - name: Publish
-        run: dotnet publish -c Release -o ./publish
+        run: dotnet publish BiSangRun.csproj -c Release -o ./publish
 
       - name: Create zip archive
         run: |
